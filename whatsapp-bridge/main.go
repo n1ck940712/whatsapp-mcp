@@ -290,21 +290,59 @@ func (store *MessageStore) GetChats() (map[string]time.Time, error) {
 	return chats, nil
 }
 
-// Extract text content from a message
+// Extract text content from a message, including a media caption.
 func extractTextContent(msg *waProto.Message) string {
-	if msg == nil {
+	return extractTextContentDepth(msg, 0)
+}
+
+func extractTextContentDepth(msg *waProto.Message, depth int) string {
+	if msg == nil || depth > 4 {
 		return ""
 	}
 
-	// Try to get text content
 	if text := msg.GetConversation(); text != "" {
 		return text
-	} else if extendedText := msg.GetExtendedTextMessage(); extendedText != nil {
-		return extendedText.GetText()
+	}
+	if extendedText := msg.GetExtendedTextMessage(); extendedText != nil {
+		if text := extendedText.GetText(); text != "" {
+			return text
+		}
+	}
+	if image := msg.GetImageMessage(); image != nil {
+		if caption := image.GetCaption(); caption != "" {
+			return caption
+		}
+	}
+	if video := msg.GetVideoMessage(); video != nil {
+		if caption := video.GetCaption(); caption != "" {
+			return caption
+		}
+	}
+	if document := msg.GetDocumentMessage(); document != nil {
+		if caption := document.GetCaption(); caption != "" {
+			return caption
+		}
 	}
 
-	// For now, we're ignoring non-text messages
+	for _, inner := range []*waProto.Message{
+		futureProofMessage(msg.GetDocumentWithCaptionMessage()),
+		futureProofMessage(msg.GetEphemeralMessage()),
+		futureProofMessage(msg.GetViewOnceMessage()),
+		futureProofMessage(msg.GetViewOnceMessageV2()),
+		futureProofMessage(msg.GetViewOnceMessageV2Extension()),
+	} {
+		if text := extractTextContentDepth(inner, depth+1); text != "" {
+			return text
+		}
+	}
 	return ""
+}
+
+func futureProofMessage(wrapper *waProto.FutureProofMessage) *waProto.Message {
+	if wrapper == nil {
+		return nil
+	}
+	return wrapper.GetMessage()
 }
 
 // SendMessageResponse represents the response for the send message API
@@ -1512,14 +1550,10 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 					continue
 				}
 
-				// Extract text content
+				// Extract text content, including a media caption.
 				var content string
 				if msg.Message.Message != nil {
-					if conv := msg.Message.Message.GetConversation(); conv != "" {
-						content = conv
-					} else if ext := msg.Message.Message.GetExtendedTextMessage(); ext != nil {
-						content = ext.GetText()
-					}
+					content = extractTextContent(msg.Message.Message)
 				}
 
 				// Extract media info

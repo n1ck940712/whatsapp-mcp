@@ -33,6 +33,23 @@ func TestExtractTextContentReadsWrappedDocumentCaption(t *testing.T) {
 	}
 }
 
+func TestQuotedMessageIDReadsReplyTarget(t *testing.T) {
+	msg := &waProto.Message{
+		ExtendedTextMessage: &waProto.ExtendedTextMessage{
+			Text: proto.String(`\createqr`),
+			ContextInfo: &waProto.ContextInfo{
+				StanzaID: proto.String("QUOTED123"),
+			},
+		},
+	}
+	if got := quotedMessageID(msg); got != "QUOTED123" {
+		t.Fatalf("quoted id: got %q", got)
+	}
+	if got := extractTextContent(msg); got != `\createqr` {
+		t.Fatalf("reply text: got %q", got)
+	}
+}
+
 func TestExtractTextContentPrefersConversationText(t *testing.T) {
 	msg := &waProto.Message{
 		Conversation: proto.String("hello"),

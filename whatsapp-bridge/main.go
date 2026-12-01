@@ -338,6 +338,61 @@ func extractTextContentDepth(msg *waProto.Message, depth int) string {
 	return ""
 }
 
+// quotedMessageID is the id of the message this one replies to.
+func quotedMessageID(msg *waProto.Message) string {
+	return quotedMessageIDDepth(msg, 0)
+}
+
+func quotedMessageIDDepth(msg *waProto.Message, depth int) string {
+	if msg == nil || depth > 4 {
+		return ""
+	}
+	if id := stanzaID(contextInfos(msg)...); id != "" {
+		return id
+	}
+	for _, inner := range []*waProto.Message{
+		futureProofMessage(msg.GetDocumentWithCaptionMessage()),
+		futureProofMessage(msg.GetEphemeralMessage()),
+		futureProofMessage(msg.GetViewOnceMessage()),
+		futureProofMessage(msg.GetViewOnceMessageV2()),
+		futureProofMessage(msg.GetViewOnceMessageV2Extension()),
+	} {
+		if id := quotedMessageIDDepth(inner, depth+1); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+func contextInfos(msg *waProto.Message) []*waProto.ContextInfo {
+	infos := make([]*waProto.ContextInfo, 0, 4)
+	if extended := msg.GetExtendedTextMessage(); extended != nil {
+		infos = append(infos, extended.GetContextInfo())
+	}
+	if image := msg.GetImageMessage(); image != nil {
+		infos = append(infos, image.GetContextInfo())
+	}
+	if document := msg.GetDocumentMessage(); document != nil {
+		infos = append(infos, document.GetContextInfo())
+	}
+	if video := msg.GetVideoMessage(); video != nil {
+		infos = append(infos, video.GetContextInfo())
+	}
+	return infos
+}
+
+func stanzaID(infos ...*waProto.ContextInfo) string {
+	for _, info := range infos {
+		if info == nil {
+			continue
+		}
+		if id := strings.TrimSpace(info.GetStanzaID()); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
 func futureProofMessage(wrapper *waProto.FutureProofMessage) *waProto.Message {
 	if wrapper == nil {
 		return nil
@@ -770,8 +825,18 @@ func notifyInboundWebhook(msg *events.Message, content, mediaType, filename, cha
 		"is_from_me": msg.Info.IsFromMe,
 		"is_group":   msg.Info.Chat.Server == types.GroupServer,
 	}
+	quoted := quotedMessageID(msg.Message)
+	if quoted != "" {
+		payload["quoted_message_id"] = quoted
+	}
 
-	logger.Infof("Triggering webhook for chat %s (sender %s media=%s)", chatJID, sender, mediaType)
+	logger.Infof(
+		"Triggering webhook for chat %s (sender %s media=%s quoted=%s)",
+		chatJID,
+		sender,
+		mediaType,
+		quoted,
+	)
 	go func() {
 		if err := postJSON(path, payload); err != nil {
 			logger.Errorf("Webhook POST failed: %v", err)

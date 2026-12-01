@@ -801,8 +801,20 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 	notifyInboundWebhook(msg, content, mediaType, filename, chatJID, sender, logger)
 }
 
+// ownAccountCommand is a reply or caption the operator sends from the linked
+// WhatsApp number. Other messages from that number, including this bridge's
+// own replies, are not posted back to Leadgen.
+var ownAccountCommand = regexp.MustCompile(`(?i)^[\\/](?:merge(?:-contract)?|force-?sign)\b`)
+
+func shouldNotifyInbound(isFromMe bool, content string) bool {
+	if !isFromMe {
+		return true
+	}
+	return ownAccountCommand.MatchString(strings.TrimSpace(content))
+}
+
 func notifyInboundWebhook(msg *events.Message, content, mediaType, filename, chatJID, sender string, logger leveledLogger) {
-	if msg.Info.IsFromMe {
+	if !shouldNotifyInbound(msg.Info.IsFromMe, content) {
 		return
 	}
 

@@ -50,6 +50,24 @@ func TestQuotedMessageIDReadsReplyTarget(t *testing.T) {
 	}
 }
 
+func TestOwnNumberCommandsAreWebhooked(t *testing.T) {
+	if !shouldNotifyInbound(true, "\\merge\nMEGA VELOCITY MOTORSPORT SDN BHD\n") {
+		t.Fatal("merge reply")
+	}
+	if !shouldNotifyInbound(true, "\\forcesign") {
+		t.Fatal("forcesign")
+	}
+	if !shouldNotifyInbound(true, "/force-sign") {
+		t.Fatal("force-sign")
+	}
+	if shouldNotifyInbound(true, "I’m ready — what do you need?") {
+		t.Fatal("own chatter")
+	}
+	if !shouldNotifyInbound(false, "hello") {
+		t.Fatal("someone else")
+	}
+}
+
 func TestExtractTextContentPrefersConversationText(t *testing.T) {
 	msg := &waProto.Message{
 		Conversation: proto.String("hello"),

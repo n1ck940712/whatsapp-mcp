@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"testing"
 
 	waProto "go.mau.fi/whatsmeow/binary/proto"
+	"go.mau.fi/whatsmeow/store"
+	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -74,5 +77,39 @@ func TestExtractTextContentPrefersConversationText(t *testing.T) {
 	}
 	if got := extractTextContent(msg); got != "hello" {
 		t.Fatalf("conversation: got %q", got)
+	}
+}
+
+type knownNumbers struct {
+	store.NoopStore
+	numbers map[types.JID]types.JID
+}
+
+func (k *knownNumbers) GetPNForLID(_ context.Context, lid types.JID) (types.JID, error) {
+	return k.numbers[lid], nil
+}
+
+func TestSenderPhoneIsTheNumberNotTheLID(t *testing.T) {
+	number := types.NewJID("60123456789", types.DefaultUserServer)
+	lid := types.NewJID("123456789012345", types.HiddenUserServer)
+	linkedDevice := types.JID{User: lid.User, Server: lid.Server, Device: 3}
+	known := &knownNumbers{numbers: map[types.JID]types.JID{lid: number}}
+	unknown := &knownNumbers{}
+	cases := []struct {
+		name   string
+		lids   store.LIDStore
+		source types.MessageSource
+		want   string
+	}{
+		{"sent by number", unknown, types.MessageSource{Sender: number}, "60123456789"},
+		{"sent by LID with the number beside it", unknown, types.MessageSource{Sender: lid, SenderAlt: number}, "60123456789"},
+		{"sent by LID seen before", known, types.MessageSource{Sender: lid}, "60123456789"},
+		{"sent from a linked device", known, types.MessageSource{Sender: linkedDevice}, "60123456789"},
+		{"number not known", unknown, types.MessageSource{Sender: lid}, "123456789012345"},
+	}
+	for _, c := range cases {
+		if got := senderPhone(c.lids, c.source); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
 	}
 }

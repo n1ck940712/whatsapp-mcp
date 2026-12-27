@@ -29,6 +29,7 @@ import (
 
 	"go.mau.fi/whatsmeow"
 	waProto "go.mau.fi/whatsmeow/binary/proto"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -798,7 +799,22 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 		}
 	}
 
-	notifyInboundWebhook(msg, content, mediaType, filename, chatJID, sender, logger)
+	notifyInboundWebhook(client.Store.LIDs, msg, content, mediaType, filename, chatJID, sender, logger)
+}
+
+// senderPhone is the sender's WhatsApp number, digits only. WhatsApp often
+// names people by a LID, an ID that says nothing about their number. The LID
+// is returned when the number is not known.
+func senderPhone(lids store.LIDStore, source types.MessageSource) string {
+	for _, jid := range []types.JID{source.Sender, source.SenderAlt} {
+		if jid.Server == types.DefaultUserServer {
+			return jid.User
+		}
+	}
+	if number, err := lids.GetPNForLID(context.Background(), source.Sender.ToNonAD()); err == nil && number.User != "" {
+		return number.User
+	}
+	return source.Sender.User
 }
 
 // ownAccountCommand is a reply or caption the operator sends from the linked
@@ -813,7 +829,7 @@ func shouldNotifyInbound(isFromMe bool, content string) bool {
 	return ownAccountCommand.MatchString(strings.TrimSpace(content))
 }
 
-func notifyInboundWebhook(msg *events.Message, content, mediaType, filename, chatJID, sender string, logger leveledLogger) {
+func notifyInboundWebhook(lids store.LIDStore, msg *events.Message, content, mediaType, filename, chatJID, sender string, logger leveledLogger) {
 	if !shouldNotifyInbound(msg.Info.IsFromMe, content) {
 		return
 	}
@@ -823,10 +839,9 @@ func notifyInboundWebhook(msg *events.Message, content, mediaType, filename, cha
 		path = "/api/v1/webhooks/whatsapp"
 	}
 
-	phone := sender
 	payload := map[string]any{
 		"type":       "message_in",
-		"phone":      phone,
+		"phone":      senderPhone(lids, msg.Info.MessageSource),
 		"sender":     sender,
 		"sender_jid": msg.Info.Sender.ToNonAD().String(),
 		"chat_jid":   chatJID,

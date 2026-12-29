@@ -6,10 +6,12 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"math/rand"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -864,12 +866,29 @@ func notifyInboundWebhook(lids store.LIDStore, msg *events.Message, content, med
 		mediaType,
 		quoted,
 	)
-	go func() {
-		if err := postJSON(path, payload); err != nil {
+	giveUp := time.Now().Add(webhookGiveUp)
+	webhookQueue <- func() {
+		if err := postJSON(path, payload, giveUp); err != nil {
 			logger.Errorf("Webhook POST failed: %v", err)
 			return
 		}
 		logger.Infof("Webhook POST succeeded")
+	}
+}
+
+// How long a message waits for Leadgen's API, which is gone for some seconds in every deploy.
+const webhookGiveUp = 2 * time.Minute
+
+var webhookRetryEvery = time.Second
+
+// webhookQueue posts one message at a time, so the ones that waited still arrive in the order they were sent.
+var webhookQueue = make(chan func(), 1000)
+
+func init() {
+	go func() {
+		for post := range webhookQueue {
+			post()
+		}
 	}()
 }
 
@@ -1936,16 +1955,35 @@ var httpClient = &http.Client{
 	Transport: &http.Transport{
 		// Force no-proxy for internal app-to-app calls regardless of env
 		Proxy: nil,
+		// Shorter than Timeout, so an address that does not answer counts as never arrived.
+		DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext,
 	},
 }
 
-func postJSON(path string, payload any) error {
+// postJSON posts to Leadgen, and tries again until giveUp while its API cannot be reached.
+func postJSON(path string, payload any, giveUp time.Time) error {
 	appURL := os.Getenv("APP_URL")
 	if appURL == "" {
 		appURL = "http://agent:8001" // default for docker compose service
 	}
-	body, _ := json.Marshal(payload)
-	req, err := http.NewRequest("POST", strings.TrimRight(appURL, "/")+path, bytes.NewReader(body))
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	for {
+		err := postOnce(strings.TrimRight(appURL, "/")+path, body)
+		if err == nil {
+			return nil
+		}
+		if !neverArrived(err) || time.Now().After(giveUp) {
+			return fmt.Errorf("failed to POST %s: %w", path, err)
+		}
+		time.Sleep(webhookRetryEvery)
+	}
+}
+
+func postOnce(url string, body []byte) error {
+	req, err := http.NewRequest("POST", url, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -1960,19 +1998,23 @@ func postJSON(path string, payload any) error {
 	// 	req.Header.Set("X-WA-Signature", sig)
 	// }
 
-	// simple retry
 	resp, err := httpClient.Do(req)
-	if err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		resp.Body.Close()
-		return nil
+	if err != nil {
+		return err
 	}
-	if err == nil {
-		status := resp.StatusCode
-		io.Copy(io.Discard, resp.Body)
-		resp.Body.Close()
-		return fmt.Errorf("failed to POST %s: status %d", path, status)
+	defer resp.Body.Close()
+	io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("status %d", resp.StatusCode)
 	}
-	return fmt.Errorf("failed to POST %s: %w", path, err)
+	return nil
+}
+
+// neverArrived is true when no connection was made. After any other error Leadgen may have the message
+// already, and a second copy would run its command twice.
+func neverArrived(err error) bool {
+	var failed *net.OpError
+	return errors.As(err, &failed) && failed.Op == "dial"
 }
 
 var nonDigit = regexp.MustCompile(`\D+`)
